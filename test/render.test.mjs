@@ -43,6 +43,7 @@ let remotionHtml;
 let hyperframesHtml;
 let hfFirstFrameHtml;
 let hfFlowClipHtml;
+let hfVideoClipHtml;
 let remotionBundleHtml;
 let hfCompositionHtml;
 
@@ -390,6 +391,29 @@ before(() => {
 <body><div id="root" data-composition-id="main" data-start="0" data-duration="1">
 <div id="scene"></div><div id="floor"></div>
 <div id="cap" class="clip" data-start="0.5" data-duration="0.3"><div id="line"></div></div></div>
+<script>window.__timelines["main"] = { pause() {}, totalTime() {} };</script></body></html>`);
+
+  // One gray level per source frame (20 + 7n), so an output pixel names the source frame it shows.
+  execFileSync(
+    ffmpegBin,
+    [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', "color=c=black:s=256x256:r=30:d=1,format=gray,geq=lum='20+N*7'",
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '30', '-movflags', '+faststart',
+      path.join(tmpDir, 'hf-ramp.mp4')
+    ],
+    { windowsHide: true }
+  );
+  // Two HyperFrames media clips: #a plays from 0.2167 s of its source during 0.5-0.75 s, #b plays
+  // at double speed from 0.5 s on. The starts fall mid source frame, away from rounding.
+  hfVideoClipHtml = path.join(tmpDir, 'hf-video-clip.html');
+  fs.writeFileSync(hfVideoClipHtml, `<!doctype html>
+<html><head><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:rgb(0,0,200)}
+#root{position:relative;width:100%;height:100%}
+video{position:absolute;top:0;width:50%;height:50%;object-fit:fill}#a{left:0}#b{left:50%}</style></head>
+<body><div id="root" data-composition-id="main" data-start="0" data-duration="1">
+<video id="a" class="clip" src="hf-ramp.mp4" data-start="0.5" data-duration="0.25" data-media-start="0.2167" muted playsinline></video>
+<video id="b" class="clip" src="hf-ramp.mp4" data-start="0.5" data-playback-rate="2" data-media-start="0.0167" muted playsinline></video></div>
 <script>window.__timelines["main"] = { pause() {}, totalTime() {} };</script></body></html>`);
 
   readySeekHtml = path.join(tmpDir, 'ready-seek.html');
@@ -772,6 +796,28 @@ describe('seek2mp4 render integration', () => {
       else assert.ok(r < 16 && g > 180 && b < 16, `floor without the caption line at frame ${i}: ${r},${g},${b}`);
       const scene = at(i, W >> 1, H >> 2);
       assert.ok(scene[0] < 16 && scene[1] < 16 && scene[2] > 180, `scene above the caption line at frame ${i}: ${scene}`);
+    }
+  });
+
+  it('plays HyperFrames <video> clips inside their window, from data-media-start, at data-playback-rate', async () => {
+    const out = path.join(tmpDir, 'hf-video-clip.mp4');
+    const res = await render({ entry: hfVideoClipHtml, output: out, width: W, height: H, fps: FPS, duration: 1, workers: 1 });
+    assert.ok(res.segmentStats.every((st) => st.seekDriver === 'hyperframes+media(webcodecs,webcodecs)'), `driver: ${JSON.stringify(res.segmentStats.map((st) => st.seekDriver))}`);
+    const decoded = decodeRgbFrames(out, W, H);
+    const at = (i, x, y) => { const o = i * decoded.frameSize + (y * W + x) * 3; return [decoded.buf[o], decoded.buf[o + 1], decoded.buf[o + 2]]; };
+    const gray = (i, x, level) => {
+      const [r, g, b] = at(i, x, H >> 2);
+      assert.ok(Math.abs(r - level) <= 4 && Math.abs(g - level) <= 4 && Math.abs(b - level) <= 4, `frame ${i} at x=${x}: expected gray ${level}, got ${r},${g},${b}`);
+    };
+    const blue = (i, x) => {
+      const [r, g, b] = at(i, x, H >> 2);
+      assert.ok(r < 16 && g < 16 && b > 180, `frame ${i} at x=${x}: expected the page background, got ${r},${g},${b}`);
+    };
+    for (let i = 0; i < FPS; i++) {
+      // #a: output frames 15..22 show source frames 6..13.
+      if (i >= 15 && i <= 22) gray(i, W >> 2, 20 + 7 * (i - 9)); else blue(i, W >> 2);
+      // #b: from output frame 15 on, every second source frame; it ends with its source at 0.9917 s.
+      if (i >= 15 && i <= 29) gray(i, (W * 3) >> 2, 20 + 7 * (2 * (i - 15))); else blue(i, (W * 3) >> 2);
     }
   });
 

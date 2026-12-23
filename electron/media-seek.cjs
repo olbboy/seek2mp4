@@ -357,11 +357,13 @@ async function createWebCodecsVideoDriver(videoEl, track) {
 
   let cv = null;
   let ctx = null;
+  let overlayHidden = false;
   const ensureOverlayCanvas = () => {
     if (cv) return cv;
     cv = document.createElement('canvas');
     cv.setAttribute('data-seek2mp4-video-overlay', '1');
     cv.style.cssText = 'position:fixed;pointer-events:none;margin:0;padding:0;border:0;display:block;';
+    if (overlayHidden) cv.style.visibility = 'hidden';
     document.documentElement.appendChild(cv);
     ctx = cv.getContext('2d', { alpha: true });
     return cv;
@@ -721,9 +723,16 @@ async function createWebCodecsVideoDriver(videoEl, track) {
     }
   };
 
+  // For a caller that shows the video only part of the time (a HyperFrames clip): hide the overlay,
+  // and re-read the element's box and style on the next draw without waiting for the observers.
+  const setHidden = (hidden) => {
+    overlayHidden = Boolean(hidden);
+    if (cv) cv.style.visibility = overlayHidden ? 'hidden' : '';
+  };
+
   // Prime first frame so layout & decoder are validated up front.
   await seekTo(0);
-  return { kind: 'webcodecs', seekTo, destroy };
+  return { kind: 'webcodecs', seekTo, setHidden, syncBox: markBoxDirty, destroy };
 }
 
 function fileUrlToWinPath(urlStr) {
@@ -858,7 +867,8 @@ async function createNativeVideoDriver(videoEl) {
     }
   };
 
-  return { kind: 'native-video', seekTo, destroy: () => {} };
+  const setHidden = (hidden) => { videoEl.style.visibility = hidden ? 'hidden' : ''; };
+  return { kind: 'native-video', seekTo, setHidden, syncBox: () => {}, destroy: () => {} };
 }
 
 // Drives a Remotion bundle the way @remotion/renderer does: evaluate the compositions, pick one,
@@ -945,8 +955,9 @@ function installRemotionAdapter(opts, remotionOpts) {
 }
 
 // A HyperFrames composition without HyperFrames' runtime (window.__hf): seek every GSAP timeline
-// in window.__timelines and show each .clip only inside its window. data-start / data-duration
-// are seconds, relative to the nearest ancestor that has a data-start (nested compositions).
+// in window.__timelines, show each .clip only inside its window and play each <video> clip.
+// data-start / data-duration are seconds, relative to the nearest ancestor that has a data-start
+// (nested compositions).
 const HF_REDRAW_STEP = 0.001;
 
 // What the runtime does to timed clips before the first frame: a direct child of the composition
@@ -966,7 +977,7 @@ function layoutHyperframesClips() {
   }
 }
 
-function hyperframesCompositionSeek() {
+async function hyperframesCompositionSeek() {
   const reg = window.__timelines;
   if (!reg || typeof reg !== 'object') return null;
   const timelines = () => Object.keys(reg).map((k) => reg[k])
@@ -982,8 +993,35 @@ function hyperframesCompositionSeek() {
     const d = el.getAttribute('data-duration');
     return { start, end: d === null || d === '' ? Infinity : start + (Number(d) || 0) };
   };
+
+  // Media clips: source time = data-media-start + (t - start) x data-playback-rate. A clip without
+  // data-duration ends with its source; past the end of the source a video holds its last frame.
+  const positive = (raw, fallback) => { const n = Number.parseFloat(raw); return Number.isFinite(n) && n > 0 ? n : fallback; };
+  const videos = Array.from(document.querySelectorAll('video[data-start]')).filter((v) => getVideoSrcUrl(v));
+  const drivers = videos.length > 0 ? await createVideoDrivers(videos, { forceWebCodecs: true }) : [];
+  const media = videos.map((el, i) => {
+    const w = clipWindow(el);
+    const from = positive(el.getAttribute('data-playback-start'), positive(el.getAttribute('data-media-start'), 0));
+    const rate = Math.max(0.1, Math.min(10, positive(el.getAttribute('data-playback-rate'), 1)));
+    if (w.end === Infinity && Number.isFinite(el.duration) && el.duration > from) w.end = w.start + (el.duration - from) / rate;
+    return { drv: drivers[i], start: w.start, end: w.end, from, rate };
+  });
+  const driven = new Set(videos);
+  const seekMedia = (time) => {
+    let pending = null;
+    for (const m of media) {
+      const shown = time >= m.start && time < m.end;
+      m.drv.setHidden(!shown);
+      if (!shown) continue;
+      // The timelines have just restyled the page; the overlay must follow in this frame.
+      m.drv.syncBox();
+      const p = m.drv.seekTo(m.from + (time - m.start) * m.rate);
+      if (p && typeof p.then === 'function') (pending || (pending = [])).push(p);
+    }
+    return pending ? Promise.all(pending) : undefined;
+  };
   const drawn = new WeakSet();
-  return (t) => {
+  const seek = (t) => {
     const time = Number(t) || 0;
     for (const tl of timelines()) {
       if (typeof tl.totalTime !== 'function') { tl.seek(time, false); continue; }
@@ -996,9 +1034,16 @@ function hyperframesCompositionSeek() {
       tl.totalTime(time, false);
     }
     for (const el of document.querySelectorAll('.clip[data-start]')) {
+      if (driven.has(el)) continue;
       const w = clipWindow(el);
       el.style.visibility = time >= w.start && time < w.end ? '' : 'hidden';
     }
+    return media.length > 0 ? seekMedia(time) : undefined;
+  };
+  return {
+    seek,
+    kinds: drivers.map((d) => d.kind),
+    destroy: () => { for (const d of drivers) { try { d.destroy(); } catch {} } }
   };
 }
 
@@ -1240,12 +1285,21 @@ async function installSeekAdapter(opts = {}) {
     }))
       || (window.__hyperframes && typeof window.__hyperframes.seek === 'function' && ((t) => window.__hyperframes.seek(t)))
       || (typeof window.seekTo === 'function' && ((t) => window.seekTo(t)))
-      || hyperframesCompositionSeek()
       || null;
     if (hfSeek) {
       if (vt) vt.disarm();
       window.seek = hfSeek;
       return { installed: true, driver: 'hyperframes', destroy: () => {} };
+    }
+    const composition = await hyperframesCompositionSeek();
+    if (composition) {
+      if (vt) vt.disarm();
+      window.seek = composition.seek;
+      return {
+        installed: true,
+        driver: composition.kinds.length > 0 ? `hyperframes+media(${composition.kinds.join(',')})` : 'hyperframes',
+        destroy: composition.destroy
+      };
     }
     if (mode === 'hyperframes') {
       return { installed: false, driver: null, destroy: () => {} };

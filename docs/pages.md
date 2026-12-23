@@ -114,8 +114,8 @@ Render a composition's `index.html` directly. seek2mp4 does not load HyperFrames
 
 - every paused GSAP timeline in `window.__timelines` is moved to `t` (seek2mp4 creates `window.__timelines` before the page script runs, as the runtime does);
 - a timeline that has never rendered is stepped off `t` first, because GSAP ignores a move to the time it is already at and frame 0 would otherwise show the state the page was built in;
-- each `.clip` with `data-start` / `data-duration` is visible only inside its window (times add up through ancestors with `data-start`).
-
+- each `.clip` with `data-start` / `data-duration` is visible only inside its window (times add up through ancestors with `data-start`);
+- a direct child of the composition root with `data-start` that is not positioned becomes `position: absolute`, and fills its containing block when it has no size, as the runtime does. Its `z-index` then counts.
 Checked against `hyperframes render` (0.10.46) on its scaffold with tweens and a second clip: every frame and clip boundary matches. Not covered: media clips (`<video>`/`<audio>` with `data-start`), HyperFrames variables, Lottie/three.js adapters and color grading. A page that loads HyperFrames' runtime itself (`window.__hf`) is driven through `__hf.seek`.
 
 ## Determinism

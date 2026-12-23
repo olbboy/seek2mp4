@@ -949,6 +949,23 @@ function installRemotionAdapter(opts, remotionOpts) {
 // are seconds, relative to the nearest ancestor that has a data-start (nested compositions).
 const HF_REDRAW_STEP = 0.001;
 
+// What the runtime does to timed clips before the first frame: a direct child of the composition
+// root with data-start that is not positioned becomes a layer (position:absolute), filling its
+// containing block when it has no size of its own. Its z-index then counts, as the author meant.
+function layoutHyperframesClips() {
+  const root = document.querySelector('[data-composition-id]');
+  if (!root) return;
+  for (const el of root.children) {
+    const tag = el.tagName.toLowerCase();
+    if (!el.hasAttribute('data-start') || tag === 'script' || tag === 'style' || tag === 'link' || tag === 'meta') continue;
+    const cs = getComputedStyle(el);
+    if (cs.position !== 'absolute' && cs.position !== 'fixed') el.style.position = 'absolute';
+    if (tag === 'audio' || tag === 'img' || tag === 'video') continue;
+    if (!el.style.width && cs.width === '0px') el.style.width = '100%';
+    if (!el.style.height && cs.height === '0px') el.style.height = '100%';
+  }
+}
+
 function hyperframesCompositionSeek() {
   const reg = window.__timelines;
   if (!reg || typeof reg !== 'object') return null;
@@ -956,6 +973,7 @@ function hyperframesCompositionSeek() {
     .filter((tl) => tl && (typeof tl.totalTime === 'function' || typeof tl.seek === 'function'));
   if (timelines().length === 0) return null;
   for (const tl of timelines()) { try { tl.pause(); } catch {} }
+  layoutHyperframesClips();
   const clipWindow = (el) => {
     let start = Number(el.getAttribute('data-start')) || 0;
     for (let p = el.parentElement; p; p = p.parentElement) {

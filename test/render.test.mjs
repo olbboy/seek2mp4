@@ -42,6 +42,7 @@ let videoPageHtml;
 let remotionHtml;
 let hyperframesHtml;
 let hfFirstFrameHtml;
+let hfFlowClipHtml;
 let remotionBundleHtml;
 let hfCompositionHtml;
 
@@ -375,6 +376,21 @@ before(() => {
     return this;
   } };
 </script></body></html>`);
+
+  // A timed clip with no position of its own. HyperFrames' runtime makes it a layer, so its z-index
+  // puts the caption line above the scene; left in the flow, the line would sit under the scene.
+  hfFlowClipHtml = path.join(tmpDir, 'hf-flow-clip.html');
+  fs.writeFileSync(hfFlowClipHtml, `<!doctype html>
+<html><head><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+#root{position:relative;width:100%;height:100%}
+#scene{position:absolute;left:0;top:0;width:100%;height:75%;z-index:1;background:rgb(0,0,200)}
+#floor{position:absolute;left:0;bottom:0;width:100%;height:25%;z-index:1;background:rgb(0,200,0)}
+#cap{z-index:5}
+#line{position:absolute;left:0;bottom:0;width:100%;height:25%;background:#fff}</style></head>
+<body><div id="root" data-composition-id="main" data-start="0" data-duration="1">
+<div id="scene"></div><div id="floor"></div>
+<div id="cap" class="clip" data-start="0.5" data-duration="0.3"><div id="line"></div></div></div>
+<script>window.__timelines["main"] = { pause() {}, totalTime() {} };</script></body></html>`);
 
   readySeekHtml = path.join(tmpDir, 'ready-seek.html');
   fs.writeFileSync(readySeekHtml, `<!doctype html>
@@ -741,6 +757,21 @@ describe('seek2mp4 render integration', () => {
       const [r, g, b] = sampleCenterRgb(decoded.buf, i, W, H);
       assert.ok(Math.abs(r - (((i * 3) % 240) + 8)) <= 4 && Math.abs(g - (((i * 7) % 240) + 8)) <= 4
         && Math.abs(b - (240 - ((i * 2) % 220))) <= 4, `timeline frame ${i} got ${r},${g},${b}`);
+    }
+  });
+
+  it('lays an unpositioned HyperFrames clip out as a layer, so its z-index counts', async () => {
+    const out = path.join(tmpDir, 'hf-flow-clip.mp4');
+    await render({ entry: hfFlowClipHtml, output: out, width: W, height: H, fps: FPS, duration: 1, workers: 1 });
+    const decoded = decodeRgbFrames(out, W, H);
+    const at = (i, x, y) => { const o = i * decoded.frameSize + (y * W + x) * 3; return [decoded.buf[o], decoded.buf[o + 1], decoded.buf[o + 2]]; };
+    // The clip covers 0.5-0.8 s: frames 15..23 at 30 fps. Its line is the bottom quarter, over #floor.
+    for (const [i, visible] of [[14, false], [15, true], [23, true], [24, false]]) {
+      const [r, g, b] = at(i, W >> 1, (H * 7) >> 3);
+      if (visible) assert.ok(r > 240 && g > 240 && b > 240, `caption line above the floor at frame ${i}: ${r},${g},${b}`);
+      else assert.ok(r < 16 && g > 180 && b < 16, `floor without the caption line at frame ${i}: ${r},${g},${b}`);
+      const scene = at(i, W >> 1, H >> 2);
+      assert.ok(scene[0] < 16 && scene[1] < 16 && scene[2] > 180, `scene above the caption line at frame ${i}: ${scene}`);
     }
   });
 

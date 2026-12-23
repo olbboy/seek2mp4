@@ -41,6 +41,7 @@ let jitterHtml;
 let videoPageHtml;
 let remotionHtml;
 let hyperframesHtml;
+let hfFirstFrameHtml;
 let remotionBundleHtml;
 let hfCompositionHtml;
 
@@ -353,6 +354,26 @@ before(() => {
     bg.style.background = 'rgb(' + (((i * 3) % 240) + 8) + ',' + (((i * 7) % 240) + 8) + ',' + (240 - ((i * 2) % 220)) + ')';
   } };
   window.__timelines["main"] = tl;
+</script></body></html>`);
+
+  // GSAP ignores a move to the time a timeline is already at, so a paused timeline that has never
+  // rendered draws nothing on totalTime(0). This stand-in does the same.
+  hfFirstFrameHtml = path.join(tmpDir, 'hf-first-frame.html');
+  fs.writeFileSync(hfFirstFrameHtml, `<!doctype html>
+<html><head><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+#bg{position:absolute;inset:0}</style></head>
+<body><div id="root" data-composition-id="main" data-start="0" data-duration="1"><div id="bg"></div></div>
+<script>
+  const bg = document.getElementById('bg');
+  let at = 0;
+  window.__timelines["main"] = { pause() {}, totalTime(t) {
+    if (t === undefined) return at;
+    if (t === at) return this;
+    at = t;
+    const i = Math.round(t * ${FPS});
+    bg.style.background = 'rgb(' + (((i * 3) % 240) + 8) + ',' + (((i * 7) % 240) + 8) + ',' + (240 - ((i * 2) % 220)) + ')';
+    return this;
+  } };
 </script></body></html>`);
 
   readySeekHtml = path.join(tmpDir, 'ready-seek.html');
@@ -709,6 +730,17 @@ describe('seek2mp4 render integration', () => {
     for (const [i, visible] of [[14, false], [15, true], [23, true], [24, false]]) {
       const [r, g, b] = at(i, W >> 3, H >> 3);
       assert.equal(r > 240 && g > 240 && b > 240, visible, `clip visibility at frame ${i}: ${r},${g},${b}`);
+    }
+  });
+
+  it('draws the first frame of a HyperFrames timeline that has never rendered', async () => {
+    const out = path.join(tmpDir, 'hf-first-frame.mp4');
+    await render({ entry: hfFirstFrameHtml, output: out, width: W, height: H, fps: FPS, duration: 0.2, workers: 1 });
+    const decoded = decodeRgbFrames(out, W, H);
+    for (const i of [0, 1, 5]) {
+      const [r, g, b] = sampleCenterRgb(decoded.buf, i, W, H);
+      assert.ok(Math.abs(r - (((i * 3) % 240) + 8)) <= 4 && Math.abs(g - (((i * 7) % 240) + 8)) <= 4
+        && Math.abs(b - (240 - ((i * 2) % 220))) <= 4, `timeline frame ${i} got ${r},${g},${b}`);
     }
   });
 

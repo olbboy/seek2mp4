@@ -947,6 +947,8 @@ function installRemotionAdapter(opts, remotionOpts) {
 // A HyperFrames composition without HyperFrames' runtime (window.__hf): seek every GSAP timeline
 // in window.__timelines and show each .clip only inside its window. data-start / data-duration
 // are seconds, relative to the nearest ancestor that has a data-start (nested compositions).
+const HF_REDRAW_STEP = 0.001;
+
 function hyperframesCompositionSeek() {
   const reg = window.__timelines;
   if (!reg || typeof reg !== 'object') return null;
@@ -962,11 +964,18 @@ function hyperframesCompositionSeek() {
     const d = el.getAttribute('data-duration');
     return { start, end: d === null || d === '' ? Infinity : start + (Number(d) || 0) };
   };
+  const drawn = new WeakSet();
   return (t) => {
     const time = Number(t) || 0;
     for (const tl of timelines()) {
-      if (typeof tl.totalTime === 'function') tl.totalTime(time, false);
-      else tl.seek(time, false);
+      if (typeof tl.totalTime !== 'function') { tl.seek(time, false); continue; }
+      // GSAP ignores a move to the time a timeline is already at. One that has never rendered
+      // would keep the state it was built in (no set() applied, no onUpdate run), so step off first.
+      if (!drawn.has(tl)) {
+        drawn.add(tl);
+        if (tl.totalTime() === time) tl.totalTime(time < HF_REDRAW_STEP ? time + HF_REDRAW_STEP : time - HF_REDRAW_STEP, true);
+      }
+      tl.totalTime(time, false);
     }
     for (const el of document.querySelectorAll('.clip[data-start]')) {
       const w = clipWindow(el);
